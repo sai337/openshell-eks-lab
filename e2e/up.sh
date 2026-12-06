@@ -45,7 +45,13 @@ fi
 
 log "Agent Sandbox $AGENT_SANDBOX_VERSION (controller + CRDs)"
 kubectl apply -f "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/$AGENT_SANDBOX_VERSION/sandbox.yaml"
-kubectl wait --for=condition=Established crd/sandboxes.agents.x-k8s.io --timeout=120s
+# A CRD that was just created has no .status yet, and `kubectl wait` then fails at once
+# ("status.conditions accessor error"); retry until the condition can be read.
+for _ in $(seq 1 24); do
+  kubectl wait --for=condition=Established crd/sandboxes.agents.x-k8s.io --timeout=10s 2>/dev/null && break
+  sleep 5
+done
+kubectl wait --for=condition=Established crd/sandboxes.agents.x-k8s.io --timeout=10s
 kubectl -n agent-sandbox-system rollout status deployment/agent-sandbox-controller --timeout=300s
 
 log "OpenShell gateway chart $OPENSHELL_CHART_VERSION (telemetry off)"
