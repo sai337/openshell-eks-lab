@@ -25,6 +25,21 @@ def is_cli_failure(output: str) -> bool:
     return "Error:" in output and "\u00d7" in output
 
 
+# Gateway/transport errors: the request may never have reached the gateway.
+TRANSPORT_MARKERS = ("transport error", "http2 error", "service is currently unavailable",
+                     "connection refused", "connection reset", "broken pipe", "deadline has elapsed")
+
+
+def is_transport_failure(output: str) -> bool:
+    low = output.lower()
+    return is_cli_failure(output) and any(m in low for m in TRANSPORT_MARKERS)
+
+
+def is_already_applied(output: str) -> bool:
+    low = output.lower()
+    return "already exists" in low or "already present" in low or "duplicate" in low
+
+
 class Executor(Protocol):
     def create(self, name: str, policy_path: str) -> None: ...
     def exec(self, name: str, command: str) -> ExecResult: ...
@@ -43,6 +58,7 @@ class OpenShellExecutor:
         self.cli = cli or os.environ.get("OPENSHELL_BIN", "openshell")
         self.image = image if image is not None else os.environ.get("OSLAB_SANDBOX_IMAGE", "")
         self.timeout = timeout
+        self.sleep = time.sleep  # tests swap this out
 
     def _run(self, args: list[str], check: bool = True, timeout: int | None = None) -> ExecResult:
         t0 = time.monotonic()
@@ -79,7 +95,7 @@ class OpenShellExecutor:
             time.sleep(3)
         raise RuntimeError(f"sandbox {name} never became ready: {last.output if last else ''}")
 
-    def exec(self, name: str, command: str, attempts: int = 3) -> ExecResult:
+    def exec(self, name: str, command: str, attempts: int = 5) -> ExecResult:
         r = None
         for attempt in range(attempts):
             try:
@@ -92,16 +108,32 @@ class OpenShellExecutor:
                 return ExecResult(124, "timed out", 90.0)
             if not (r.rc != 0 and is_cli_failure(r.output)):
                 return ExecResult(r.rc, r.output, r.seconds, False)
-            # The CLI failed before the command ran (e.g. a gateway keep-alive timeout): safe to retry.
-            time.sleep(2 * (attempt + 1))
+            # The CLI failed before the command ran (e.g. a gateway keep-alive timeout or a
+            # dropped port-forward that e2e/up.sh restarts): safe to retry.
+            self.sleep(2 * (attempt + 1))
         return ExecResult(r.rc, r.output, r.seconds, True)
 
-    def policy_update(self, name: str, rule_name: str, binary: str, endpoint: str) -> None:
-        self._run(
-            ["policy", "update", name, "--rule-name", rule_name, "--binary", binary,
-             "--add-endpoint", endpoint, "--wait"],
-            timeout=180,
-        )
+    def policy_update(self, name: str, rule_name: str, binary: str, endpoint: str, attempts: int = 5) -> None:
+        """Apply a live policy update, retrying only when the CLI never reached the gateway.
+
+        A transport error (`http2 error`, `service is currently unavailable`) means the
+        request may not have arrived, so a retry is safe. If an earlier attempt did land,
+        the retry answers that the rule already exists: that counts as applied, and the
+        case's own steps still prove the rule is live and read-only.
+        """
+        args = ["policy", "update", name, "--rule-name", rule_name, "--binary", binary,
+                "--add-endpoint", endpoint, "--wait"]
+        r = None
+        for attempt in range(attempts):
+            r = self._run(args, check=False, timeout=180)
+            if r.rc == 0:
+                return
+            if attempt > 0 and is_already_applied(r.output):
+                return
+            if not is_transport_failure(r.output):
+                break  # a real refusal (bad rule, unknown sandbox): report it, never retry
+            self.sleep(2 * (attempt + 1))
+        raise RuntimeError(f"{shlex.join([self.cli, *args])} failed ({r.rc}): {r.output}")
 
     def delete(self, name: str) -> None:
         self._run(["sandbox", "delete", name], check=False, timeout=180)

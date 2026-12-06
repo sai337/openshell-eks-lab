@@ -66,10 +66,8 @@ openshell --version
 
 log "port-forward the gateway and register it with the CLI"
 PORT="${OSLAB_PORT:-18080}"
-pkill -f "port-forward svc/openshell $PORT:8080" 2>/dev/null || true
-nohup kubectl -n "$NS" port-forward svc/openshell "$PORT:8080" >"$WORK/port-forward.log" 2>&1 &
-echo $! > "$WORK/port-forward.pid"
-for _ in $(seq 1 30); do (echo >"/dev/tcp/127.0.0.1/$PORT") 2>/dev/null && break; sleep 1; done
+# Restart loop: a dropped port-forward no longer fails the run (e2e/port-forward.sh).
+OSLAB_PORT="$PORT" OSLAB_NAMESPACE="$NS" OSLAB_WORK="$WORK" bash "$ROOT/e2e/port-forward.sh" start
 
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}/openshell"
 GW="oslab-$TARGET"

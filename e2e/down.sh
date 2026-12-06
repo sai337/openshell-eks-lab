@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="${OSLAB_WORK:-$ROOT/.work}"
-[ -f "$WORK/port-forward.pid" ] && kill "$(cat "$WORK/port-forward.pid")" 2>/dev/null || true
+OSLAB_WORK="$WORK" bash "$ROOT/e2e/port-forward.sh" stop
 if [ "${TARGET:-kind}" = kind ]; then
   kind delete cluster --name "${KIND_CLUSTER_NAME:-oslab}"
 else
